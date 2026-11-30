@@ -457,3 +457,8 @@ table.log td .muted { font-size: 14px; }
 .gh-status.bad, .gh-msg.bad { color: var(--danger); font-weight: 600; }
 .gh-progress { color: var(--primary); font-weight: 600; min-height: 1.2em; margin: 4px 0; }
 .gh-progress:empty { display: none; }
+
+/* 깃허브 백업 목록 */
+.gh-days { list-style: none; padding: 0; margin: 8px 0; }
+.gh-days li { padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 18px; font-weight: 600; }
+.modal-actions.single { grid-template-columns: 1fr; }

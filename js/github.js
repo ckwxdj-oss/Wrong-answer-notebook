@@ -248,3 +248,39 @@ export async function runBackup({ client, cfg, records, getImage, today, reason,
   });
   return { ok: true, images: todo.length, deleted: old, name };
 }
+
+// ---------- 깃허브에서 되살리기 ----------
+
+/** 날짜 백업 파일 받아서 검사 */
+export async function fetchDailyBackup(client, folder, name) {
+  const res = await client.raw(`${folder}/${name}`);
+  let obj;
+  try { obj = JSON.parse(await res.text()); } catch { throw new Error('백업 파일이 손상되었어요'); }
+  const bad = checkDailyBackup(obj);
+  if (bad) throw new Error(bad);
+  return obj;
+}
+
+/**
+ * 이 기기에 없는 사진만 깃허브에서 받아 오기
+ * 깃허브에 없는 사진(404)은 건너뛰고 개수만 세요. 다른 오류면 멈춰요.
+ */
+export async function downloadImages({ client, folder, backup, hasImage, putImage, onProgress }) {
+  const need = [];
+  for (const img of backup.images) if (!(await hasImage(img.id))) need.push(img);
+  let missing = 0;
+  let i = 0;
+  for (const img of need) {
+    i++;
+    onProgress?.(`사진 받는 중 ${i} / ${need.length}`);
+    try {
+      const res = await client.raw(`${folder}/images/${imageFileName(img.id, img.type)}`);
+      const buf = await res.arrayBuffer();
+      await putImage({ id: img.id, blob: new Blob([buf], { type: img.type || 'image/jpeg' }) });
+    } catch (err) {
+      if (err.status === 404) { missing++; continue; }
+      throw err;
+    }
+  }
+  return { downloaded: need.length - missing, missing };
+}

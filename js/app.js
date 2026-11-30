@@ -11,6 +11,7 @@ import { exportBackup, importBackup, checkBackup } from './backup.js';
 import { renderHelp } from './help.js';
 import {
   GH_KEY, DEFAULTS as GH_DEFAULTS, ghClient, runBackup, buildDailyBackup, backupHash, hhmm,
+  dailyFilesNewestFirst, fetchDailyBackup, downloadImages,
 } from './github.js';
 import {
   DEVICE_SETTINGS, SNAP_KEEP, realDataEmpty, orphanImageIds, needsSnapshot, addSnapshot, weeklyPopupDue,
@@ -1497,6 +1498,106 @@ function setupGhAuto() {
   });
 }
 
+const WEEKDAY = ['일', '월', '화', '수', '목', '금', '토'];
+function dayLabel(dateStr) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return `${m}월 ${d}일 (${WEEKDAY[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]})`;
+}
+
+/** 깃허브 백업 목록 열기 (최신 날짜가 위) */
+async function ghOpenList(title = '⬇️ 깃허브에서 되살리기', note = '') {
+  const cfg = ghCfg();
+  if (!ghReady(cfg)) return;
+  const pg = progress('백업 목록 받는 중');
+  let names;
+  try {
+    names = dailyFilesNewestFirst((await ghClient(cfg).list(cfg.folder)).map((x) => x.name));
+  } catch (err) {
+    alert('목록을 받지 못했어요: ' + err.message);
+    return;
+  } finally {
+    pg.close();
+  }
+  const close = () => overlay.remove();
+  const overlay = h('div', { class: 'modal-bg' }, h('div', { class: 'modal wide gh-list' },
+    h('h2', null, title),
+    note && h('p', { class: 'hint' }, note),
+    names.length
+      ? [h('p', { class: 'hint' }, '최신 날짜가 위에 있어요. 고르면 그날 백업으로 기록과 사진을 되살려요.'),
+        h('ul', { class: 'gh-days' }, names.map((n) => h('li', { class: 'row' },
+          h('span', { class: 'grow' }, dayLabel(n.slice(0, 10))),
+          h('button', { class: 'btn primary', onclick: async () => { close(); await ghRestore(n); } }, '이걸로 되살리기'))))]
+      : h('p', null, '깃허브에 아직 백업이 없어요.'),
+    h('div', { class: 'modal-actions single' }, h('button', { class: 'btn big', onclick: close }, '닫기'))));
+  document.body.append(overlay);
+}
+
+/** 깃허브 백업 하나로 되살리기: 검사 → 덮어쓰기 확인 → 사진 받기 → 기록 바꾸기 */
+async function ghRestore(name) {
+  const cfg = ghCfg();
+  const client = ghClient(cfg);
+  let backup;
+  const pg = progress('백업 받는 중');
+  try {
+    backup = await fetchDailyBackup(client, cfg.folder, name);
+  } catch (err) {
+    alert('불러올 수 없어요: ' + err.message);
+    return false;
+  } finally {
+    pg.close();
+  }
+  const made = new Date(backup.exportedAt);
+  const current = (await db.getAll('problems')).length;
+  if (!confirm(`⚠️ 현재 데이터를 덮어씁니다.\n(${made.getMonth() + 1}월 ${made.getDate()}일 ${hhmm(made)}에 만든 백업 · 오답 ${backup.data.problems.length}개)\n\n지금 있는 오답 ${current}개는 이 백업 내용으로 바뀌어요.\n계속할까요?`)) return false;
+
+  const pg2 = progress('깃허브에서 되살리는 중');
+  try {
+    // 1) 이 기기에 없는 사진 받기 (기록은 아직 그대로)
+    const r = await downloadImages({
+      client, folder: cfg.folder, backup,
+      hasImage: async (id) => !!(await db.get('images', id)),
+      putImage: (img) => db.put('images', img),
+      onProgress: (t) => pg2.set(t),
+    });
+    // 2) 목록용 작은 미리보기 다시 만들기
+    const problems = [];
+    let i = 0;
+    for (const p of backup.data.problems) {
+      pg2.set(`미리보기 만드는 중 ${++i} / ${backup.data.problems.length}`);
+      const img = p.images?.problem ? await db.get('images', p.images.problem) : null;
+      let thumb;
+      if (img) { try { thumb = await makeThumb(img.blob); } catch { /* 미리보기 없이 */ } }
+      problems.push(thumb ? { ...p, thumb } : p);
+    }
+    // 3) 기록 한 번에 바꾸기 (실패하면 원래 기록 그대로)
+    const settings = backup.data.settings.filter((x) => !DEVICE_SETTINGS.includes(x.key));
+    if (!settings.some((x) => x.key === 'seeded')) settings.push({ key: 'seeded', value: true });
+    await db.replaceRecords([
+      ...backup.data.subjects.map((value) => ({ store: 'subjects', value })),
+      ...backup.data.reasons.map((value) => ({ store: 'reasons', value })),
+      ...problems.map((value) => ({ store: 'problems', value })),
+      ...settings.map((value) => ({ store: 'settings', value })),
+    ]);
+    await db.setSetting('lastBackupAt', today());
+    // 깃허브에 이미 있는 사진은 다시 안 올리게 기억
+    const target = `${cfg.owner}/${cfg.repo}/${cfg.folder}`;
+    const before = cfg.uploadedFor === target ? cfg.uploaded || [] : [];
+    Object.assign(cfg, { uploadedFor: target, uploaded: [...new Set([...before, ...backup.images.map((x) => x.id)])], lastHash: backupHash(backup) });
+    ghSet(cfg);
+    await afterDataSwitch(); // 예전 버전 데이터면 여기서 최신 형식으로 맞춰져요
+    await cleanImages();
+    toast(`☁️ 되살렸어요! 오답 ${problems.length}개` + (r.missing ? ` (사진 ${r.missing}장은 깃허브에 없었어요)` : ''), 4000);
+    go('home');
+    return true;
+  } catch (err) {
+    console.error(err);
+    alert('되살리는 중에 문제가 생겼어요: ' + err.message + '\n지금 기록은 바뀌지 않았어요. 인터넷을 확인하고 다시 해 주세요.');
+    return false;
+  } finally {
+    pg2.close();
+  }
+}
+
 function refreshGhBox() {
   const box = $('#gh-box');
   if (box && !box.hidden && box.dataset.mode === 'connected') box.replaceWith(ghBox());
@@ -1521,7 +1622,7 @@ function ghBox() {
       h('p', { class: 'gh-progress', id: 'gh-progress' }, ghProgressText),
       h('div', { class: 'btn-row' },
         h('button', { class: 'btn primary', onclick: async () => { await ghAuto('지금 백업', { notify: true }); } }, '☁️ 지금 백업'),
-        h('button', { class: 'btn', onclick: () => alert('깃허브에서 불러오기(되살리기)는 다음 단계(3단계)에서 만들어요.') }, '⬇️ 깃허브에서 불러오기'),
+        h('button', { class: 'btn', onclick: () => ghOpenList() }, '⬇️ 깃허브에서 불러오기'),
         h('button', { class: 'btn danger', onclick: () => {
           if (!confirm('깃허브 연결을 끊을까요?\n이미 올라간 백업은 저장소에 그대로 남아요.')) return;
           const { token, err, errAt, ...rest } = ghCfg();
@@ -1568,7 +1669,7 @@ function ghBox() {
     if (realDataEmpty(await db.getAll('problems'))) {
       // 빈 기록으로 좋은 백업을 덮어쓰지 않게: 올리지 않고 되살리기로
       box.replaceWith(ghBox());
-      alert('✅ 연결됐어요. 되살릴 날짜를 골라 주세요.\n(지금 이 기기에는 기록이 없어서 백업은 올리지 않았어요.)\n\n깃허브에서 불러오기는 다음 단계에서 만들어요.');
+      await ghOpenList('✅ 연결됐어요. 되살릴 날짜를 골라 주세요', '지금 이 기기에는 기록이 없어서, 좋은 백업을 덮어쓰지 않도록 아무것도 올리지 않았어요.');
       return;
     }
     msg.textContent = '✅ 연결됐어요. 첫 백업을 올리는 중… (사진이 많으면 몇 분 걸려요)';

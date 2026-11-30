@@ -154,3 +154,23 @@ test('⚠️ 빈 기록이면 절대 안 올림', async () => {
   assert.deepEqual(r, { skipped: 'empty' });
   assert.equal(gh.log.length, 0, '깃허브에 아무 요청도 안 보냄');
 });
+
+test('되살리기: 날짜 파일 검사 + 이 기기에 없는 사진만 받아 옴 (없는 사진은 건너뜀)', async () => {
+  const { fetchDailyBackup, downloadImages } = await import('../js/github.js');
+  const gh = createFakeGitHub();
+  const { records, getImage } = sampleRecords(2);
+  const cfg = cfgBase();
+  await runBackup({ client: ghClient(cfg, gh.fetch), cfg, records, getImage, today: '2026-11-30', reason: 'a' });
+  gh.files.delete('backups/images/sol2.png'); // 깃허브에서 사라진 사진 하나
+  gh.put('backups/2026-11-29.json', JSON.stringify({ app: 'studyplan' }));
+  const client = ghClient(cfg, gh.fetch);
+  await assert.rejects(fetchDailyBackup(client, 'backups', '2026-11-29.json'), /이 앱의 백업 파일이 아니에요/);
+  const backup = await fetchDailyBackup(client, 'backups', '2026-11-30.json');
+  assert.equal(backup.data.problems.length, 2);
+  const local = new Map([['img1', new Blob(['이미 있음'])]]); // 이 기기에 이미 있는 사진
+  const r = await downloadImages({ client, folder: 'backups', backup, hasImage: async (id) => local.has(id), putImage: async (x) => local.set(x.id, x.blob) });
+  assert.deepEqual(r, { downloaded: 2, missing: 1 });
+  assert.equal(await local.get('img2').text(), '사진2', '사진 내용이 그대로');
+  assert.equal(local.get('sol1').type, 'image/png', '사진 종류도 그대로');
+  assert.equal(await local.get('img1').text(), '이미 있음', '이미 있는 사진은 안 받음');
+});

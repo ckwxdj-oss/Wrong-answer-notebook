@@ -116,6 +116,19 @@ export function clearAll() {
   return run(names, 'readwrite', (s) => { names.forEach((n) => s[n].clear()); });
 }
 
+/**
+ * 기록을 통째로 바꾸기: 비우기와 새로 넣기를 "한 번에" 해서
+ * 중간에 실패하면 원래 기록이 그대로 남아요. (사진 서랍은 건드리지 않음)
+ * items: [{ store, value }]
+ */
+export function replaceRecords(items) {
+  const names = STORES.filter((n) => n !== 'images');
+  return run(names, 'readwrite', (s) => {
+    names.forEach((n) => s[n].clear());
+    items.forEach((x) => s[x.store].put(x.value));
+  });
+}
+
 /** 안 쓰는 사진 지우기 (ids: 지울 사진 번호들) */
 export function deleteImages(ids) {
   if (!ids.length) return Promise.resolve();
