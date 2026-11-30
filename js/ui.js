@@ -24,6 +24,12 @@ function appendKids(el, kids) {
   }
 }
 
+/** 요소 끝에 내용 덧붙이기 (빈 값 null/false는 건너뜀 — 기본 append는 "null" 글자를 써 버려요) */
+export function add(el, ...kids) {
+  appendKids(el, kids);
+  return el;
+}
+
 /** 요소 안의 내용을 통째로 바꾸기 (목록, 빈 값도 안전하게 처리) */
 export function fill(el, ...kids) {
   el.replaceChildren();
@@ -40,12 +46,12 @@ export function uid() {
 
 let toastTimer;
 /** 화면 아래에 잠깐 나타나는 알림 */
-export function toast(msg) {
+export function toast(msg, ms = 2000) {
   const t = $('#toast');
   t.textContent = msg;
   t.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove('show'), 2000);
+  toastTimer = setTimeout(() => t.classList.remove('show'), ms);
 }
 
 /** 큰 버튼 중에 하나를 고르는 창. 고른 value를 돌려줌 (취소하면 null) */

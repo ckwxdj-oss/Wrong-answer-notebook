@@ -10,9 +10,12 @@ import { reasonStats, conditionStats, unitStats, weeklyStats, overallRate, backu
 import { exportBackup, importBackup, checkBackup } from './backup.js';
 import { renderHelp } from './help.js';
 import {
+  GH_KEY, DEFAULTS as GH_DEFAULTS, ghClient, runBackup, buildDailyBackup, backupHash, hhmm,
+} from './github.js';
+import {
   DEVICE_SETTINGS, SNAP_KEEP, realDataEmpty, orphanImageIds, needsSnapshot, addSnapshot, weeklyPopupDue,
 } from './safety.js';
-import { h, fill, $, uid, toast, choose, UrlBag, progress } from './ui.js';
+import { h, fill, add, $, uid, toast, choose, UrlBag, progress } from './ui.js';
 
 // ---------- 공용 상태 ----------
 const state = {
@@ -247,6 +250,8 @@ async function renderReview(el) {
 
   if (!queue.length) {
     const n = session.correct + session.vague + session.wrong;
+    // 중요한 저장 동작: 오늘 복습을 끝냈을 때 → 깃허브 백업 + 알림
+    if (n > 0 && !session.ghDone && ghReady(ghCfg())) { session.ghDone = true; ghAuto('오늘 복습 끝', { notify: true }); }
     fill(el,
       h('div', { class: 'card center' },
         h('div', { class: 'big-emoji' }, '🎉'),
@@ -1368,10 +1373,8 @@ async function backupCard(el) {
         h('div', { class: 'hint' }, '앱을 홈 화면에 설치하고 자주 쓰면 보통 허락돼요. 그전까지는 자동 백업을 꼭 켜 두세요.'),
         h('button', { class: 'btn small', onclick: async () => { await askPersist(); renderSettings(el); toast(state.persisted ? '🔒 허락됐어요' : '아직 허락되지 않았어요'); } }, '다시 요청하기')),
 
-    // ② 깃허브 자동 백업 (2단계에서 연결)
-    h('div', { class: 'gh-box', id: 'gh-box' },
-      h('h3', null, '☁️ 깃허브 자동 백업 (비공개 저장소)'),
-      h('p', { class: 'muted' }, '곧 연결할 수 있어요. (다음 단계에서 만들어요)')),
+    // ② 깃허브 자동 백업
+    ghBox(el),
 
     // ③ 파일 백업
     h('h3', null, '📁 파일로 백업'),
@@ -1399,9 +1402,192 @@ async function backupCard(el) {
 }
 
 // ---------- 기록 보호 장치 ----------
-const GH_KEY = 'wrongnote.gh'; // 깃허브 설정 (앱 기록과 다른 곳에 저장 → 백업 파일에 열쇠가 절대 안 들어감)
-function ghConnected() {
-  try { return !!JSON.parse(localStorage.getItem(GH_KEY) || 'null')?.token; } catch { return false; }
+// ---------- ☁️ 깃허브 자동 백업 ----------
+// 설정값은 앱 기록(IndexedDB)과 다른 곳(localStorage "wrongnote.gh")에 저장 → 백업 파일에 열쇠가 절대 안 들어감
+function ghCfg() {
+  try { return JSON.parse(localStorage.getItem(GH_KEY) || 'null') || {}; } catch { return {}; }
+}
+function ghSet(cfg) {
+  try { localStorage.setItem(GH_KEY, JSON.stringify(cfg)); } catch (err) { console.warn('깃허브 설정 저장 실패', err); }
+}
+const ghReady = (c) => !!(c.owner && c.repo && c.folder && c.token);
+const ghConnected = () => ghReady(ghCfg());
+
+/** 백업할 진짜 기록 (사진은 번호와 종류만) */
+async function realRecords() {
+  const [subjects, reasons, problems, settings, imgs] = await Promise.all(
+    ['subjects', 'reasons', 'problems', 'settings', 'images'].map((n) => db.getAll(n)));
+  return { subjects, reasons, problems, settings, images: imgs.map((x) => ({ id: x.id, type: x.blob?.type })) };
+}
+
+let ghProgressText = '';
+function setGhProgress(text) {
+  ghProgressText = text || '';
+  const el = $('#gh-progress');
+  if (el) el.textContent = ghProgressText;
+}
+
+/** 백업 한 번 (실패해도 앱은 계속) */
+async function ghBackupOnce(reason, notify) {
+  const cfg = ghCfg();
+  if (!ghReady(cfg) || state.testMode) return { skipped: 'off' };
+  try {
+    const r = await runBackup({
+      client: ghClient(cfg), cfg, records: await realRecords(),
+      getImage: async (id) => (await db.get('images', id))?.blob,
+      today: today(), reason, onProgress: setGhProgress, saveCfg: ghSet,
+    });
+    if (r.skipped === 'empty') {
+      if (notify) toast('기록이 비어 있어서 깃허브에 올리지 않았어요');
+      return r;
+    }
+    ghSet(cfg);
+    await db.setSetting('lastBackupAt', today()); // 수동 백업 알림이 안 뜨게
+    if (notify) toast(`☁️ 깃허브에 백업했어요 (${hhmm(new Date())})`, 3000);
+    return r;
+  } catch (err) {
+    console.warn('깃허브 백업 실패', err);
+    Object.assign(cfg, { err: err.message, errAt: new Date().toISOString() });
+    ghSet(cfg);
+    if (notify) toast(`⚠️ 깃허브 백업 실패: ${err.message} · 다음에 앱으로 돌아오면 다시 시도해요`, 6000);
+    return { error: err };
+  } finally {
+    setGhProgress('');
+    refreshGhBox();
+  }
+}
+
+// 대기열: 백업 중에 또 요청이 오면 건너뛰지 않고, 끝난 뒤 한 번 더
+let ghRunning = null;
+let ghPending = null;
+function ghAuto(reason, { notify = false } = {}) {
+  if (ghRunning) {
+    ghPending = { reason, notify: notify || !!ghPending?.notify };
+    return ghRunning;
+  }
+  ghRunning = (async () => {
+    let result;
+    try { result = await ghBackupOnce(reason, notify); } finally { ghRunning = null; }
+    if (ghPending) {
+      const next = ghPending;
+      ghPending = null;
+      await ghAuto(next.reason, { notify: next.notify });
+    }
+    return result;
+  })();
+  return ghRunning;
+}
+
+/** 자동으로 올리는 때: 하루 첫 실행 / 앱 나갈 때(바뀌었으면) / 돌아올 때(지난번 실패) */
+function setupGhAuto() {
+  setTimeout(() => {
+    const c = ghCfg();
+    if (ghReady(c) && !state.testMode && (c.lastDay !== today() || c.err)) ghAuto('하루 첫 실행');
+  }, 2500);
+  document.addEventListener('visibilitychange', async () => {
+    const c = ghCfg();
+    if (!ghReady(c) || state.testMode) return;
+    if (document.visibilityState === 'hidden') {
+      const rec = await realRecords();
+      if (realDataEmpty(rec.problems)) return;
+      if (backupHash(buildDailyBackup(rec)) !== c.lastHash) ghAuto('앱 나갈 때');
+    } else if (c.err) {
+      ghAuto('다시 시도');
+    }
+  });
+}
+
+function refreshGhBox() {
+  const box = $('#gh-box');
+  if (box && !box.hidden && box.dataset.mode === 'connected') box.replaceWith(ghBox());
+}
+
+/** 설정 화면의 깃허브 칸 */
+function ghBox() {
+  const c = ghCfg();
+  const box = h('div', { class: 'gh-box', id: 'gh-box' }, h('h3', null, '☁️ 깃허브 자동 백업 (비공개 저장소)'));
+  if (state.testMode) {
+    add(box, h('p', { class: 'muted' }, '테스트 모드에서는 깃허브에 올리지 않아요. 테스트 모드를 끄면 진짜 기록만 백업해요.'));
+    return box;
+  }
+  const fmtWhen = (iso) => { const d = new Date(iso); return `${d.getMonth() + 1}월 ${d.getDate()}일 ${hhmm(d)}`; };
+
+  if (ghReady(c)) {
+    box.dataset.mode = 'connected';
+    add(box, 
+      h('div', { class: 'gh-status ok' }, `✅ 연결됨: ${c.owner}/${c.repo}`, h('span', { class: 'muted' }, ` · 폴더 ${c.folder}`)),
+      h('p', null, c.last ? `마지막 백업 ${fmtWhen(c.last)} (${c.lastWhy})` : '아직 올린 백업이 없어요.'),
+      c.err && h('p', { class: 'gh-status bad' }, `⚠️ 마지막 시도 실패: ${c.err}`),
+      h('p', { class: 'gh-progress', id: 'gh-progress' }, ghProgressText),
+      h('div', { class: 'btn-row' },
+        h('button', { class: 'btn primary', onclick: async () => { await ghAuto('지금 백업', { notify: true }); } }, '☁️ 지금 백업'),
+        h('button', { class: 'btn', onclick: () => alert('깃허브에서 불러오기(되살리기)는 다음 단계(3단계)에서 만들어요.') }, '⬇️ 깃허브에서 불러오기'),
+        h('button', { class: 'btn danger', onclick: () => {
+          if (!confirm('깃허브 연결을 끊을까요?\n이미 올라간 백업은 저장소에 그대로 남아요.')) return;
+          const { token, err, errAt, ...rest } = ghCfg();
+          ghSet(rest);
+          box.replaceWith(ghBox());
+          toast('연결을 끊었어요');
+        } }, '연결 끊기')),
+      h('p', { class: 'hint' }, '하루 첫 실행, 오늘 복습을 끝냈을 때, 기록을 바꾸고 앱을 나갈 때 자동으로 올려요. 28일 지난 날짜 파일은 자동으로 지워요.'));
+    return box;
+  }
+
+  // 연결 전
+  box.dataset.mode = 'setup';
+  const host = location.hostname.endsWith('.github.io') ? location.hostname.split('.')[0] : '';
+  const owner = h('input', { type: 'text', autocomplete: 'off', placeholder: '예: ckwxdj-oss', value: c.owner || host });
+  const repo = h('input', { type: 'text', autocomplete: 'off', value: c.repo || GH_DEFAULTS.repo });
+  const folder = h('input', { type: 'text', autocomplete: 'off', value: c.folder || GH_DEFAULTS.folder });
+  const token = h('input', { type: 'password', autocomplete: 'off', placeholder: 'github_pat_…' });
+  const msg = h('p', { class: 'gh-msg' });
+  const btn = h('button', { class: 'btn primary', onclick: async () => {
+    const cfg = {
+      ...c,
+      owner: owner.value.trim(), repo: repo.value.trim(),
+      folder: folder.value.trim().replace(/^\/+|\/+$/g, '') || GH_DEFAULTS.folder,
+      token: token.value.trim(), err: null, errAt: null,
+    };
+    if (!cfg.owner || !cfg.repo || !cfg.token) { msg.className = 'gh-msg bad'; msg.textContent = '사용자 이름, 저장소 이름, 열쇠를 모두 넣어 주세요.'; return; }
+    btn.disabled = true;
+    msg.className = 'gh-msg';
+    msg.textContent = '연결 확인 중…';
+    try {
+      await ghClient(cfg).checkRepo();
+    } catch (err) {
+      // 실패하면 열쇠만 지우고 다시 넣게 (사용자·저장소 이름은 남김)
+      const { token: _t, ...keep } = cfg;
+      ghSet(keep);
+      msg.className = 'gh-msg bad';
+      msg.textContent = `⚠️ ${err.message}`;
+      token.value = '';
+      btn.disabled = false;
+      return;
+    }
+    ghSet(cfg);
+    if (realDataEmpty(await db.getAll('problems'))) {
+      // 빈 기록으로 좋은 백업을 덮어쓰지 않게: 올리지 않고 되살리기로
+      box.replaceWith(ghBox());
+      alert('✅ 연결됐어요. 되살릴 날짜를 골라 주세요.\n(지금 이 기기에는 기록이 없어서 백업은 올리지 않았어요.)\n\n깃허브에서 불러오기는 다음 단계에서 만들어요.');
+      return;
+    }
+    msg.textContent = '✅ 연결됐어요. 첫 백업을 올리는 중… (사진이 많으면 몇 분 걸려요)';
+    const prog = h('p', { class: 'gh-progress', id: 'gh-progress' });
+    msg.after(prog);
+    await ghAuto('연결', { notify: true });
+    $('#gh-box')?.replaceWith(ghBox());
+  } }, '연결하고 첫 백업 올리기');
+
+  add(box, 
+    h('label', { class: 'field' }, h('span', null, '깃허브 사용자 이름'), owner),
+    h('label', { class: 'field' }, h('span', null, '비공개 저장소 이름'), repo),
+    h('label', { class: 'field' }, h('span', null, '백업 폴더 이름'), folder),
+    h('label', { class: 'field' }, h('span', null, '열쇠 (토큰)'), token),
+    h('p', { class: 'hint' }, '🔐 열쇠는 이 기기에만 저장되고, 백업 파일이나 다른 곳에는 들어가지 않아요. 화면에도 다시 보여주지 않아요.'),
+    h('p', { class: 'hint' }, '📶 처음 연결할 때는 지금까지의 사진을 모두 올려서 시간이 걸려요. 와이파이에서 해 주세요. 중간에 앱을 나가도 다음에 이어서 올려요.'),
+    msg,
+    h('div', { class: 'btn-row' }, btn));
+  return box;
 }
 
 /** 크롬에게 "이 앱 기록은 함부로 지우지 마" 부탁하기 */
@@ -1763,6 +1949,7 @@ async function start() {
     await dailySnapshot();
     await cleanImages();
     await route();
+    setupGhAuto();
     if (!(await welcomeCheck())) await weeklyCheck();
   } catch (err) {
     console.error(err);

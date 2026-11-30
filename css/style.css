@@ -450,3 +450,10 @@ table.log td .muted { font-size: 14px; }
 .btn-col .btn { text-align: left; }
 .toggle-row { margin-top: 12px; }
 .modal.welcome .btn.big { margin-bottom: 10px; }
+
+/* 깃허브 칸 */
+.gh-status { font-weight: 700; margin: 8px 0 4px; }
+.gh-status.ok { color: #135c33; }
+.gh-status.bad, .gh-msg.bad { color: var(--danger); font-weight: 600; }
+.gh-progress { color: var(--primary); font-weight: 600; min-height: 1.2em; margin: 4px 0; }
+.gh-progress:empty { display: none; }
