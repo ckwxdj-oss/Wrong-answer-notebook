@@ -69,11 +69,11 @@ test('전체 정답률', () => {
   assert.deepEqual(r, { reviews: 3, correct: 2, rate: 2 / 3 });
 });
 
-test('백업 알림: 마지막 백업 후 7일이 지나면', () => {
+test('백업 알림: 마지막 백업 후 8일이 지나면', () => {
   const ps = [{ createdDate: '2026-11-01' }];
-  assert.equal(backupNotice('2026-11-10', ps, '2026-11-16'), null, '6일째는 알림 없음');
-  assert.deepEqual(backupNotice('2026-11-10', ps, '2026-11-17'), { days: 7, never: false });
+  assert.equal(backupNotice('2026-11-10', ps, '2026-11-17'), null, '7일째는 알림 없음');
+  assert.deepEqual(backupNotice('2026-11-10', ps, '2026-11-18'), { days: 8, never: false });
   assert.deepEqual(backupNotice(null, ps, '2026-11-09'), { days: 8, never: true }, '백업한 적 없음');
-  assert.equal(backupNotice(null, ps, '2026-11-05'), null);
+  assert.equal(backupNotice(null, ps, '2026-11-08'), null);
   assert.equal(backupNotice(null, [], '2026-12-31'), null, '오답이 없으면 알림 없음');
 });

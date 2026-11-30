@@ -91,11 +91,11 @@ export function overallRate(problems) {
 }
 
 /**
- * 백업 알림: 마지막 백업 후 7일 이상 지나면 { days, never: false }
- * 한 번도 백업 안 했으면, 첫 오답 등록 후 7일 이상 지났을 때 { days, never: true }
+ * 백업 알림: 마지막 백업 후 8일 이상 지나면 { days, never: false }
+ * 한 번도 백업 안 했으면, 첫 오답 등록 후 8일 이상 지났을 때 { days, never: true }
  * 알릴 필요 없으면 null
  */
-export function backupNotice(lastBackup, problems, today, limit = 7) {
+export function backupNotice(lastBackup, problems, today, limit = 8) {
   if (!problems.length) return null;
   if (lastBackup) {
     const days = diffDays(lastBackup, today);

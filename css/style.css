@@ -437,3 +437,16 @@ table.log td .muted { font-size: 14px; }
 .item .title-sub { font-size: 14px; margin-bottom: 0; }
 .search-row { margin-bottom: 12px; }
 .search-input { font-size: 18px; }
+
+/* 기록 보호 장치 */
+.persist { padding: 12px 14px; border-radius: 12px; font-weight: 700; margin-bottom: 14px; }
+.persist.on { background: #e1f5e8; color: #135c33; }
+.persist.off { background: #fff4dc; color: #7a4f00; }
+.persist .hint { font-weight: 400; color: inherit; opacity: .85; }
+.persist .btn { margin-top: 8px; }
+.gh-box { border: 2px solid var(--line); border-radius: 14px; padding: 4px 14px 10px; margin-bottom: 8px; }
+.gh-box h3 { color: var(--text); }
+.btn-col { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
+.btn-col .btn { text-align: left; }
+.toggle-row { margin-top: 12px; }
+.modal.welcome .btn.big { margin-bottom: 10px; }

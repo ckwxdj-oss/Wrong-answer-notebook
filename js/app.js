@@ -9,6 +9,9 @@ import { PenCanvas } from './pen.js';
 import { reasonStats, conditionStats, unitStats, weeklyStats, overallRate, backupNotice } from './stats.js';
 import { exportBackup, importBackup, checkBackup } from './backup.js';
 import { renderHelp } from './help.js';
+import {
+  DEVICE_SETTINGS, SNAP_KEEP, realDataEmpty, orphanImageIds, needsSnapshot, addSnapshot, weeklyPopupDue,
+} from './safety.js';
 import { h, fill, $, uid, toast, choose, UrlBag, progress } from './ui.js';
 
 // ---------- 공용 상태 ----------
@@ -17,6 +20,7 @@ const state = {
   reasons: [],
   sel: { subjectId: null, units: {} }, // 마지막으로 고른 과목/단원
   dailyMax: 10,
+  persisted: false, // 크롬 자동 삭제 방지가 허락됐는지
   testMode: false,
   testToday: null,
 };
@@ -1327,13 +1331,15 @@ async function doImport() {
     pg.close();
   }
   const current = (await db.getAll('problems')).length;
-  const when = new Date(header.exportedAt).toLocaleString('ko-KR');
-  if (!confirm(`⚠️ 현재 데이터를 덮어씁니다.\n\n지금 있는 오답 ${current}개가 지워지고,\n백업 파일(${when})의 오답 ${header.counts.problems}개로 바뀌어요.\n\n계속할까요?`)) return false;
+  const made = new Date(header.exportedAt);
+  const when = `${made.getMonth() + 1}월 ${made.getDate()}일`;
+  if (!confirm(`⚠️ 현재 데이터를 덮어씁니다.\n(${when}에 만든 백업 · 오답 ${header.counts.problems}개)\n\n지금 있는 오답 ${current}개는 이 백업 내용으로 바뀌어요.\n계속할까요?`)) return false;
   const pg2 = progress('백업 불러오는 중');
   try {
     await importBackup(file, (d, n) => pg2.set(`${d} / ${n}`));
     await db.setSetting('lastBackupAt', today());
-    await afterDataSwitch();
+    await afterDataSwitch(); // 예전 버전 데이터면 여기서 최신 형식으로 맞춰져요
+    await cleanImages();
     toast(`불러왔어요! 오답 ${header.counts.problems}개`);
     return true;
   } catch (err) {
@@ -1349,15 +1355,136 @@ async function doImport() {
 async function backupCard(el) {
   const last = await db.getSetting('lastBackupAt', null);
   const canShare = !!(navigator.canShare && navigator.canShare({ files: [new File(['x'], 'x.jsonl', { type: 'application/jsonl' })] }));
-  return h('div', { class: 'card' },
+  const snaps = state.testMode ? [] : (await db.getSnapshots()).sort((a, b) => (a.date < b.date ? 1 : -1)); // 최신이 위
+  const weekly = await db.getMainSetting('weeklyPopup', true);
+  const md2 = (d) => { const [, m, dd] = d.split('-').map(Number); return `${m}월 ${dd}일`; };
+  return h('div', { class: 'card', id: 'backup-card' },
     h('h2', null, '💾 백업'),
+
+    // ① 크롬 자동 삭제 방지
+    state.persisted
+      ? h('div', { class: 'persist on' }, '🔒 크롬 자동 삭제 방지: 켜짐', h('div', { class: 'hint' }, '저장 공간이 부족해도 크롬이 이 앱 기록을 지우지 않아요.'))
+      : h('div', { class: 'persist off' }, '🔓 크롬 자동 삭제 방지: 아직 허락 안 됨',
+        h('div', { class: 'hint' }, '앱을 홈 화면에 설치하고 자주 쓰면 보통 허락돼요. 그전까지는 자동 백업을 꼭 켜 두세요.'),
+        h('button', { class: 'btn small', onclick: async () => { await askPersist(); renderSettings(el); toast(state.persisted ? '🔒 허락됐어요' : '아직 허락되지 않았어요'); } }, '다시 요청하기')),
+
+    // ② 깃허브 자동 백업 (2단계에서 연결)
+    h('div', { class: 'gh-box', id: 'gh-box' },
+      h('h3', null, '☁️ 깃허브 자동 백업 (비공개 저장소)'),
+      h('p', { class: 'muted' }, '곧 연결할 수 있어요. (다음 단계에서 만들어요)')),
+
+    // ③ 파일 백업
+    h('h3', null, '📁 파일로 백업'),
     h('p', null, last ? `마지막 백업: ${fmtDate(last)}` : '아직 백업한 적이 없어요.'),
     h('div', { class: 'btn-row' },
       h('button', { class: 'btn primary', onclick: async () => { if (await doExport()) renderSettings(el); } }, '⬇️ 백업 파일 내려받기'),
       canShare && h('button', { class: 'btn', onclick: shareExport }, '📤 공유로 보내기 (드라이브 등)'),
       h('button', { class: 'btn danger', onclick: async () => { if (await doImport()) go('home'); } }, '📥 백업 불러오기')),
     h('p', { class: 'hint' }, '백업 파일 하나에 사진까지 모두 들어 있어요. 구글 드라이브나 컴퓨터에도 옮겨 두면 탭을 잃어버려도 안전해요.'),
-    state.testMode && h('p', { class: 'hint' }, '⚠️ 지금은 테스트 모드라서 테스트 데이터를 백업/불러오기 해요.'));
+    state.testMode && h('p', { class: 'hint' }, '⚠️ 지금은 테스트 모드라서 테스트 데이터를 백업/불러오기 해요.'),
+    h('label', { class: 'row toggle-row' },
+      h('span', { class: 'grow' }, '일요일에 "백업할까요?" 묻기', h('div', { class: 'hint' }, '깃허브 자동 백업이 연결돼 있으면 묻지 않아요.')),
+      h('button', { class: 'chip small' + (weekly ? ' on' : ''), onclick: async (e) => { e.preventDefault(); await db.setMainSetting('weeklyPopup', !weekly); renderSettings(el); } }, weekly ? '✓ 켜짐' : '꺼짐')),
+
+    // ④ 앱 안 자동 보관본
+    h('h3', null, '↩️ 앱 안 자동 보관본'),
+    state.testMode
+      ? h('p', { class: 'muted' }, '테스트 모드에서는 만들지 않아요.')
+      : snaps.length
+        ? h('div', { class: 'btn-col' }, snaps.map((sn) => h('button', { class: 'btn', onclick: () => restoreFromSnapshot(sn) },
+          `↩️ ${md2(sn.date)} (그날 처음 열었을 때 · 오답 ${sn.count}개)로 되돌리기`)))
+        : h('p', { class: 'muted' }, '아직 보관본이 없어요. 오답이 있으면 하루 한 번, 앱을 열 때 자동으로 만들어요.'),
+    h('p', { class: 'hint' }, `앱을 열 때 하루 한 번 기록을 복사해 두고, 최근 ${SNAP_KEEP}개만 남겨요. 실수로 지웠거나 백업을 잘못 불러왔을 때 되돌리는 용도예요.`),
+    h('p', { class: 'help-warn' }, '⚠️ 크롬이 앱 데이터를 통째로 지우면 이 보관본도 같이 사라져요. 깃허브 자동 백업이나 파일 백업을 꼭 같이 해 두세요.'));
+}
+
+// ---------- 기록 보호 장치 ----------
+const GH_KEY = 'wrongnote.gh'; // 깃허브 설정 (앱 기록과 다른 곳에 저장 → 백업 파일에 열쇠가 절대 안 들어감)
+function ghConnected() {
+  try { return !!JSON.parse(localStorage.getItem(GH_KEY) || 'null')?.token; } catch { return false; }
+}
+
+/** 크롬에게 "이 앱 기록은 함부로 지우지 마" 부탁하기 */
+async function askPersist() {
+  try {
+    if (!navigator.storage?.persisted) { state.persisted = false; return; }
+    state.persisted = await navigator.storage.persisted();
+    if (!state.persisted && navigator.storage.persist) state.persisted = await navigator.storage.persist();
+  } catch { state.persisted = false; }
+}
+
+/** 하루 한 번 기록 보관본 만들기 (진짜 데이터만, 최근 2개) */
+async function dailySnapshot() {
+  if (state.testMode) return;
+  const problems = await db.getAll('problems');
+  const snaps = await db.getSnapshots();
+  const t = today();
+  if (!needsSnapshot(snaps, t, problems)) return;
+  const [subjects, reasons, settings] = await Promise.all([db.getAll('subjects'), db.getAll('reasons'), db.getAll('settings')]);
+  const snap = {
+    date: t, takenAt: new Date().toISOString(), count: problems.length,
+    data: { subjects, reasons, problems, settings: settings.filter((x) => !DEVICE_SETTINGS.includes(x.key)) },
+  };
+  // 저장 공간이 꽉 차면 1개만, 그래도 안 되면 보관본을 비워서 앱이 멈추지 않게
+  for (const keep of [SNAP_KEEP, 1]) {
+    try { await db.putSnapshots(addSnapshot(snaps, snap, keep)); return; } catch (err) { console.warn('보관본 저장 실패', keep, err); }
+  }
+  try { await db.putSnapshots([]); } catch { /* 그래도 앱은 계속 */ }
+}
+
+/** 지금 기록에도, 보관본에도 안 쓰는 사진 정리 */
+async function cleanImages() {
+  try {
+    const [ids, problems, snaps] = await Promise.all([db.allImageIds(), db.getAll('problems'), db.getSnapshots()]);
+    await db.deleteImages(orphanImageIds(ids, [problems, ...snaps.map((s) => s.data?.problems || [])]));
+  } catch (err) { console.warn('사진 정리 실패', err); }
+}
+
+async function restoreFromSnapshot(snap) {
+  const [, m, d] = snap.date.split('-').map(Number);
+  if (!confirm(`↩️ ${m}월 ${d}일 앱을 처음 열었을 때로 되돌릴까요?\n\n(그때 오답 ${snap.count}개)\n그 뒤에 등록하거나 복습한 내용은 사라져요.`)) return;
+  await db.restoreSnapshot(snap, DEVICE_SETTINGS);
+  await afterDataSwitch();
+  await cleanImages();
+  toast(`${m}월 ${d}일로 되돌렸어요`);
+  go('home');
+}
+
+/** 기록이 하나도 없을 때: 처음인지, 사라진 건지 묻기 */
+async function welcomeCheck() {
+  if (state.testMode) return false;
+  if (!realDataEmpty(await db.getAll('problems'))) return false;
+  if (await db.getMainSetting('welcomeDone', false)) return false;
+  return new Promise((resolve) => {
+    const close = (v) => { overlay.remove(); resolve(true); return v; };
+    const overlay = h('div', { class: 'modal-bg' }, h('div', { class: 'modal welcome' },
+      h('h2', null, '👋 처음이세요? 아니면 기록이 사라졌나요?'),
+      h('p', { class: 'hint' }, '이 기기에서 오답 기록을 찾지 못했어요. 예전에 쓰던 기록이 있다면 백업에서 되살릴 수 있어요.'),
+      h('button', { class: 'btn primary big', onclick: () => { close(); go('settings'); setTimeout(() => $('#gh-box')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 400); } }, '☁️ 깃허브 자동 백업에서 되살리기'),
+      h('button', { class: 'btn big', onclick: async () => { close(); if (await doImport()) go('home'); } }, '⬆️ 백업 파일 불러오기'),
+      h('button', { class: 'btn big', onclick: async () => { close(); await db.setMainSetting('welcomeDone', true); } }, '처음이에요, 새로 시작할게요')));
+    document.body.append(overlay);
+  });
+}
+
+/** 일요일 백업 팝업 (깃허브 자동 백업이 없을 때만) */
+async function weeklyCheck() {
+  if (state.testMode) return;
+  const t = today();
+  const due = weeklyPopupDue({
+    today: t,
+    enabled: await db.getMainSetting('weeklyPopup', true),
+    ghConnected: ghConnected(),
+    lastAsked: await db.getMainSetting('lastWeeklyAsk', null),
+    lastBackup: await db.getSetting('lastBackupAt', null),
+    hasData: !realDataEmpty(await db.getAll('problems')),
+  });
+  if (!due) return;
+  await db.setMainSetting('lastWeeklyAsk', t);
+  const pick = await choose('💾 일요일이에요. 이번 주 기록을 백업할까요?', [
+    { value: 'now', label: '⬇️ 지금 백업하기', desc: '사진까지 담긴 백업 파일을 내려받아요' },
+    { value: 'later', label: '다음에 할게요' }]);
+  if (pick === 'now') await doExport();
 }
 
 // ---------- 복습 알림 ----------
@@ -1620,7 +1747,7 @@ function testModeCard(el) {
 async function start() {
   try {
     await db.use(db.MAIN_DB);
-    navigator.storage?.persist?.(); // 브라우저가 데이터를 함부로 지우지 않도록 요청
+    await askPersist(); // 크롬에게 "이 앱 기록은 함부로 지우지 마" 부탁
     if (await db.getSetting('testMode', false)) {
       await db.use(db.TEST_DB);
       state.testMode = true;
@@ -1633,10 +1760,16 @@ async function start() {
     document.querySelectorAll('#tabbar button').forEach((b) => b.addEventListener('click', () => go(b.dataset.go)));
     $('#helpBtn').addEventListener('click', () => go('help'));
     window.addEventListener('hashchange', route);
+    await dailySnapshot();
+    await cleanImages();
     await route();
+    if (!(await welcomeCheck())) await weeklyCheck();
   } catch (err) {
     console.error(err);
-    document.body.prepend(h('div', { class: 'fatal' }, '앱을 시작하지 못했어요: ' + err.message));
+    // 기록을 지우거나 새로 만들지 않고 안내만
+    document.body.prepend(h('div', { class: 'fatal' },
+      h('b', null, '앱을 시작하지 못했어요: ' + err.message), h('br'),
+      '저장된 기록은 지우지 않았어요. 앱을 완전히 닫았다가 다시 열어 보세요. 계속 안 되면 백업 파일이나 깃허브 백업으로 되살릴 수 있어요.'));
   }
 }
 start();
