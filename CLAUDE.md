@@ -318,7 +318,7 @@ reviews: [{ date, result('correct'/'vague'/'wrong'/'restart'), stage, fromTrack,
 | 펜 | 굵기 3(누르는 힘에 따라 변함), 지우개 28 |
 
 **업데이트할 때 꼭**
-- `sw.js` 맨 위의 `VERSION`을 올려야 설치된 앱에 "새 버전이 준비됐어요"가 떠요. 지금은 `v12`예요.
+- `sw.js` 맨 위의 `VERSION`을 올려야 설치된 앱에 "새 버전이 준비됐어요"가 떠요. 지금은 `v13`이에요.
 - 새 JS 파일을 만들면 `sw.js`의 `FILES` 목록에도 넣어요.
 
 ---

@@ -37,7 +37,9 @@ upgrade() { # 예전 버전, 스크립트, 확인할 글자
   out=$(timeout 90 node "tests/browser/$2" "$SITE" HEAD 2>&1)
   if grep -q "$3" <<<"$out"; then echo "✅ $2 ($1 → HEAD)"; else echo "❌ $2 ($1 → HEAD)"; echo "$out" | tail -15; fail=1; fi
 }
-upgrade HEAD~1 upgrade.cjs "update bar shown after new deploy: true"
+# sw.js(VERSION)가 마지막으로 바뀐 커밋의 바로 앞 버전 → HEAD
+SWPREV=$(git log --format=%H -n1 -- sw.js)
+upgrade "$SWPREV~1" upgrade.cjs "update bar shown after new deploy: true"
 # 데이터베이스 버전 1(예전)에서 2로: "const VERSION = 2"가 처음 들어간 커밋의 바로 앞 버전
 DB1=$(git log --format=%H -n1 -S"const VERSION = 2;" -- js/db.js)
 if [ -n "$DB1" ]; then upgrade "$DB1~1" dbupgrade.cjs '업데이트 전 오답'; else echo "⚠️ 예전 DB 버전 커밋을 찾지 못해 dbupgrade 건너뜀"; fi

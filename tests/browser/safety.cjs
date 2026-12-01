@@ -16,7 +16,7 @@ const SP = process.argv[2];
   // 1) 처음 열기 → 안내 창
   await page.goto('http://localhost:8123/'); await page.waitForTimeout(800);
   console.log('1) welcome shown:', await page.locator('.modal.welcome').count() === 1, '|', (await page.locator('.modal.welcome').innerText()).split('\n').filter(Boolean).join(' | '));
-  await page.click('text=처음이에요, 새로 시작할게요'); await page.reload(); await page.waitForTimeout(800);
+  await page.click('text=처음이에요, 새로 시작할게요'); await page.waitForTimeout(400); await page.reload(); await page.waitForTimeout(800);
   console.log('   after "처음이에요" + reload, shown again:', await page.locator('.modal.welcome').count());
 
   // 2) 오답 2개 등록 (진짜 데이터)

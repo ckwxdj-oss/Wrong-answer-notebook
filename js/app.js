@@ -1752,7 +1752,7 @@ async function welcomeCheck() {
       h('p', { class: 'hint' }, '이 기기에서 오답 기록을 찾지 못했어요. 예전에 쓰던 기록이 있다면 백업에서 되살릴 수 있어요.'),
       h('button', { class: 'btn primary big', onclick: () => { close(); go('settings'); setTimeout(() => $('#gh-box')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 400); } }, '☁️ 깃허브 자동 백업에서 되살리기'),
       h('button', { class: 'btn big', onclick: async () => { close(); if (await doImport()) go('home'); } }, '⬆️ 백업 파일 불러오기'),
-      h('button', { class: 'btn big', onclick: async () => { close(); await db.setMainSetting('welcomeDone', true); } }, '처음이에요, 새로 시작할게요')));
+      h('button', { class: 'btn big', onclick: async () => { await db.setMainSetting('welcomeDone', true); close(); } }, '처음이에요, 새로 시작할게요'))); // 저장 먼저, 그다음 닫기
     document.body.append(overlay);
   });
 }
