@@ -107,28 +107,35 @@ export async function checkBackup(file) {
   return header;
 }
 
-/** 현재 데이터를 지우고 백업 파일 내용으로 바꾸기 (checkBackup을 먼저 통과해야 함) */
+/**
+ * 백업 파일 내용으로 바꾸기 (checkBackup으로 먼저 검사)
+ *  1) 사진은 조금씩 사진 서랍에 더해요 (지금 기록은 아직 그대로)
+ *  2) 글자 기록(과목·이유·오답·설정)은 모아 두었다가 "한 번에" 바꿔요
+ *     → 중간에 실패해도 지금 기록이 일부만 바뀌는 일이 없어요.
+ *     안 쓰게 된 사진은 나중에 앱이 정리해요.
+ */
 export async function importBackup(file, onProgress) {
   const header = await checkBackup(file);
   const total = Object.values(header.counts).reduce((a, b) => a + b, 0);
-  await db.clearAll();
-  let batch = [];
+  const records = [];
+  let images = [];
   let done = 0;
   let first = true;
   for await (const line of readLines(file)) {
     if (first) { first = false; continue; }
     const o = parseLine(line);
-    if (o.s === 'settings' && SKIP_SETTINGS.includes(o.v.key)) continue;
-    batch.push({ store: o.s, value: decode(o.v) });
-    if (batch.length >= 25) {
-      await db.putMany(batch);
-      done += batch.length;
-      batch = [];
-      onProgress?.(done, total);
+    done++;
+    if (o.s === 'images') {
+      images.push({ store: 'images', value: decode(o.v) });
+      if (images.length >= 25) { await db.putMany(images); images = []; onProgress?.(done, total); }
+      continue;
     }
+    if (o.s === 'settings' && SKIP_SETTINGS.includes(o.v.key)) continue;
+    records.push({ store: o.s, value: decode(o.v) });
   }
-  if (batch.length) await db.putMany(batch);
-  await db.setSetting('seeded', true);
+  if (images.length) await db.putMany(images);
+  if (!records.some((x) => x.store === 'settings' && x.value.key === 'seeded')) records.push({ store: 'settings', value: { key: 'seeded', value: true } });
+  await db.replaceRecords(records, SKIP_SETTINGS);
   onProgress?.(total, total);
   return header;
 }

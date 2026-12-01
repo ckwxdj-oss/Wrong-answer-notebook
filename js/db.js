@@ -108,24 +108,21 @@ export async function getSetting(key, fallback) {
 }
 export const setSetting = (key, value) => put('settings', { key, value });
 
-/** 모든 서랍 비우기 (백업 불러오기 전에) */
-export function clearAll() {
-  // 사진 서랍은 비우지 않아요: 잘못 불러왔을 때 보관본으로 되돌리면 사진도 돌아오게.
-  // 안 쓰는 사진은 나중에 cleanImages()가 정리해요.
-  const names = STORES.filter((n) => n !== 'images');
-  return run(names, 'readwrite', (s) => { names.forEach((n) => s[n].clear()); });
-}
-
 /**
  * 기록을 통째로 바꾸기: 비우기와 새로 넣기를 "한 번에" 해서
  * 중간에 실패하면 원래 기록이 그대로 남아요. (사진 서랍은 건드리지 않음)
  * items: [{ store, value }]
+ * keepSettingKeys: 지우지 않고 그대로 둘 설정 (알림 켜짐 같은 기기 설정)
  */
-export function replaceRecords(items) {
+export function replaceRecords(items, keepSettingKeys = []) {
   const names = STORES.filter((n) => n !== 'images');
   return run(names, 'readwrite', (s) => {
-    names.forEach((n) => s[n].clear());
-    items.forEach((x) => s[x.store].put(x.value));
+    const keep = s.settings.getAll();
+    keep.onsuccess = () => {
+      names.forEach((n) => s[n].clear());
+      keep.result.filter((x) => keepSettingKeys.includes(x.key)).forEach((x) => s.settings.put(x));
+      items.filter((x) => !(x.store === 'settings' && keepSettingKeys.includes(x.value.key))).forEach((x) => s[x.store].put(x.value));
+    };
   });
 }
 

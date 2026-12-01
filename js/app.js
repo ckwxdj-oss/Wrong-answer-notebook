@@ -37,6 +37,7 @@ async function loadMeta() {
   state.reasons = (await db.getAll('reasons')).sort(byOrder);
   state.sel = await db.getSetting('lastSelection', { subjectId: null, units: {} });
   state.dailyMax = await db.getSetting('dailyMax', 10);
+  lastBook = await db.getSetting('lastBook', '');
 }
 
 /**
@@ -412,7 +413,7 @@ async function solutionCards(p, bag) {
 // ---------- 오답 등록 / 수정 폼 ----------
 let addForm = null;   // 등록 화면 폼 (화면을 옮겨도 쓰던 내용 유지)
 let editForm = null;
-let lastBook = '';    // 교재 이름은 다음 문제에도 그대로
+let lastBook = '';    // 교재 이름은 다음 문제에도 그대로 (설정 'lastBook'에 저장해서 앱을 껐다 켜도 기억)
 
 function showAdd(el) {
   if (!addForm) {
@@ -809,6 +810,7 @@ function createProblemForm(existing, { onSaved, onCancel }) {
 
       if (!isEdit) {
         lastBook = record.source.book;
+        await db.setSetting('lastBook', lastBook);
         state.sel = { subjectId, units: { ...(state.sel.units || {}), [subjectId]: unitId } };
         await db.setSetting('lastSelection', state.sel);
       }
@@ -961,7 +963,8 @@ async function renderDetail(el, id) {
       h('button', { class: 'btn', onclick: async () => { p.starred = !p.starred; await db.put('problems', p); renderDetail(el, id); } },
         p.starred ? '☆ 중요 해제' : '⭐ 중요 표시'),
       h('button', { class: 'btn danger', onclick: async () => {
-        if (!confirm('이 오답을 삭제할까요? 되돌릴 수 없어요.')) return;
+        if (!confirm('이 오답을 삭제할까요?' + (state.testMode ? ''
+          : '\n\n실수로 지웠다면 설정 → ↩️ 앱 안 자동 보관본에서 되돌릴 수 있어요.\n(오늘 앱을 처음 열기 전에 등록한 오답만 되돌아와요)'))) return;
         await db.deleteProblem(p);
         toast('삭제했어요');
         go('list');
@@ -1135,7 +1138,7 @@ async function gradItem(p, bag) {
       h('button', {
         class: 'btn primary',
         onclick: async () => {
-          if (!confirm('다시 복습에 넣을까요? 3일 단계부터 다시 시작해요.')) return;
+          if (!confirm(`다시 복습에 넣을까요? ${TRACK_LABEL[p.baseTrack] || '보통 복습'} 1일 단계부터 다시 시작해요.`)) return;
           const updated = reactivate(p, today());
           await db.put('problems', updated);
           toast(`다시 복습에 넣었어요. ${fmtDate(updated.dueDate)}에 나와요`);
@@ -1577,7 +1580,7 @@ async function ghRestore(name) {
       ...backup.data.reasons.map((value) => ({ store: 'reasons', value })),
       ...problems.map((value) => ({ store: 'problems', value })),
       ...settings.map((value) => ({ store: 'settings', value })),
-    ]);
+    ], DEVICE_SETTINGS);
     await db.setSetting('lastBackupAt', today());
     // 깃허브에 이미 있는 사진은 다시 안 올리게 기억
     const target = `${cfg.owner}/${cfg.repo}/${cfg.folder}`;
